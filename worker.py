@@ -72,7 +72,7 @@ def start(folder: str, message_id: int) -> None:
     here = os.path.dirname(os.path.abspath(__file__))
     more = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
     with open(os.path.join(folder, "worker.log"), "ab") as log:
-        subprocess.Popen([sys.executable, "-m", f"{os.path.basename(here)}.worker", os.path.abspath(folder), str(int(message_id))],
+        subprocess.Popen([sys.executable, "-W", "ignore::RuntimeWarning:runpy", "-m", f"{os.path.basename(here)}.worker", os.path.abspath(folder), str(int(message_id))],
                          cwd=os.path.dirname(here), stdin=subprocess.DEVNULL, stdout=log, stderr=log, **more)
 
 
