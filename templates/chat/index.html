@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta name="color-scheme" content="light dark">
+    <script>(function(){var d=document.documentElement,q=window.matchMedia&&matchMedia("(prefers-color-scheme: dark)");function s(){var m=document.cookie.match(/(?:^|;\s*)theme=(light|dark)/);d.dataset.theme=m?m[1]:(q&&q.matches?"dark":"light")}s();if(q&&q.addEventListener)q.addEventListener("change",s)})();</script>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+    <title>Nexus Chat</title>
+    <link rel="stylesheet" href="{{ url_for('chat.static', filename='chat.css') }}">
+</head>
+<body data-home="{{ url_for('chat.page') }}" data-chat="{{ chat_id or '' }}">
+<header class="ch-top">
+    <button type="button" class="ch-icon ch-menu" id="menu" aria-label="Chats" title="Chats">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+    </button>
+    {% if config.get('EMBEDDED') %}
+        <a class="ch-portal" href="{{ url_for('index') }}" title="Back to Portal">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.2 2.6 11a1 1 0 0 0 1.3 1.5l.9-.8V20a1 1 0 0 0 1 1h4.2v-5.6h4v5.6h4.2a1 1 0 0 0 1-1v-8.3l.9.8a1 1 0 0 0 1.3-1.5Z"/></svg>
+            <span>Portal</span>
+        </a>
+    {% endif %}
+    <a class="ch-brand" href="{{ url_for('chat.page') }}">
+        <span class="ch-brand__mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 5.5h14a1.5 1.5 0 0 1 1.5 1.5v8.5A1.5 1.5 0 0 1 19 17h-7l-4.5 3.5V17H5a1.5 1.5 0 0 1-1.5-1.5V7A1.5 1.5 0 0 1 5 5.5Z"/></svg></span>
+        <span class="ch-brand__name">Nexus Chat</span>
+    </a>
+    <span class="ch-title" id="title"></span>
+    {% include "chat/_theme_switch.html" %}
+</header>
+<div class="ch-body">
+    <aside class="ch-side" id="side" aria-label="Chats">
+        <button type="button" class="ch-new" id="new"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>New chat</button>
+        <input class="ch-find" id="find" type="search" placeholder="Search chats" aria-label="Search chats" autocomplete="off">
+        <nav class="ch-list" id="list"></nav>
+    </aside>
+    <div class="ch-shade" id="shade"></div>
+    <main class="ch-main" id="main">
+        <div class="ch-scroll" id="scroll"><div class="ch-thread" id="thread" aria-live="polite"></div></div>
+        <form class="ch-ask" id="ask">
+            <div class="ch-problem" id="problem" role="alert" hidden></div>
+            <div class="ch-box">
+                <textarea id="text" rows="1" placeholder="Message" aria-label="Message" maxlength="24000"></textarea>
+                <div class="ch-tools">
+                    <div class="ch-pick" id="web">
+                        <button type="button" class="ch-chip" aria-haspopup="menu" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c5 5 5 12 0 17M12 3.5c-5 5-5 12 0 17"/></svg><span></span></button>
+                        <div class="ch-pop" role="menu" hidden></div>
+                    </div>
+                    <button type="button" class="ch-chip" id="think" aria-pressed="false" title="Think before answering" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 18h5M10 21h4M12 3a6 6 0 0 0-3.6 10.8c.7.5 1.1 1.2 1.1 2.2h5c0-1 .4-1.7 1.1-2.2A6 6 0 0 0 12 3Z"/></svg><span>Think</span></button>
+                    <span class="ch-gap"></span>
+                    <div class="ch-pick ch-pick--right" id="model">
+                        <button type="button" class="ch-chip" aria-haspopup="menu" aria-expanded="false"><span></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg></button>
+                        <div class="ch-pop" role="menu" hidden></div>
+                    </div>
+                    <button type="submit" class="ch-send" id="send" aria-label="Send" title="Send">
+                        <svg class="ch-send__go" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
+                        <svg class="ch-send__stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>
+                    </button>
+                </div>
+            </div>
+        </form>
+    </main>
+</div>
+<script src="{{ url_for('chat.static', filename='chat.js') }}"></script>
+</body>
+</html>

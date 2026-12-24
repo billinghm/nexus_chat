@@ -1,2 +1,83 @@
-# nexus_chat
-Flask application for interacting with nexus hosted LLM's
+# Nexus Chat
+
+A private chat with the language models on your own machine, through
+[Ollama](https://ollama.com). Chats are saved, answers appear as they are written,
+you can switch model at any point in a chat, and models that can use tools can search
+the web and read pages.
+
+Runs inside a portal at `/chat`, or on its own:
+
+```bash
+pip install -r requirements.txt
+python app.py        # http://127.0.0.1:5093/chat/  (this computer only)
+```
+
+## Settings
+
+From the environment, or a `.env` file in this folder. It's read again for every answer,
+so a change needs no restart.
+
+| Name | What | Default |
+|---|---|---|
+| `OLLAMA_URL` | where Ollama is | `http://127.0.0.1:11434` |
+| `CHAT_MODEL` | the model a new chat starts with, until you pick another | `qwen2.5:7b-instruct` |
+| `CHAT_NUM_GPU` | layers to put on the graphics card; empty lets Ollama decide | `99`, all of them |
+| `OLLAMA_NUM_CTX` | how much a model can keep in mind, in tokens (environment only) | `12288` |
+| `TAVILY_API_KEY` | web search by [Tavily](https://tavily.com) | |
+| `OLLAMA_API_KEY` | web search by [Ollama](https://docs.ollama.com/capabilities/web-search) | |
+
+**`CHAT_NUM_GPU`.** Ollama leaves part of a model off the card when it would only just
+fit, and that is slow: a 7B model on a 6 GB card wrote 7 tokens a second that way and 55
+with all of it on the card. If the card really hasn't the room, the answer is asked for
+again with Ollama deciding.
+
+## Models
+
+The menu lists every model Ollama has that can chat, so `ollama pull <model>` is all it
+takes to add one. Models without tools say "can't search by itself": they still get the
+page if you paste a link, and only the question if you don't.
+
+Models that can think first get a **Think** switch: slower, better on hard questions.
+
+## Web search
+
+| Setting | |
+|---|---|
+| Auto | the model decides whether to search |
+| Always | it searches before it answers, whether it wants to or not |
+| Off | nothing goes out |
+
+Search uses Tavily if it has a key, else Ollama's service if that has one, else
+Wikipedia's own search, which needs none. A link in your message is always read first
+(unless the web is off). `[1]` in an answer opens that source; numbers and lists of
+sources that match nothing it was given are taken out, because small models invent them.
+
+**What leaves the machine:** the search words the model chooses, and requests for the
+pages it reads. The chat itself doesn't.
+
+**What a web page can't do.** Its text goes to the model, so it may try to give the model
+orders. It can't get far: the model can open only addresses that you wrote or that a
+search returned; nothing on this machine or its network can be opened, checked on the
+connection itself and after every redirect (`web.py`); and an answer is shown with no HTML
+of its own and no pictures (`render.py`), on a page that may load nothing from other sites.
+
+## How it works
+
+| File | |
+|---|---|
+| `routes.py` | the page and its API |
+| `worker.py` | one answer, as its own process: it goes on when the page closes or the server restarts, and Stop ends it |
+| `llm.py` | Ollama: the list of models, the chat, cutting a long chat to fit |
+| `web.py` | search, and the text of a page |
+| `render.py` | Markdown to safe HTML |
+| `db.py` | SQLite: `instance/chat.db` |
+| `people.py` | in a portal with several accounts, a folder each |
+| `ollama_queue.py` | taking turns at the model with other programs on the machine |
+
+A long chat is cut from its oldest messages to fit the model. The chat's name comes from
+the model after the first answer, until you rename it.
+
+## Tests
+
+From the folder above this one: `python -m unittest discover -s nexus_chat/tests -t .`
+The model is a stand-in and nothing goes to the internet.
