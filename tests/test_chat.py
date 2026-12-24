@@ -48,6 +48,10 @@ class FakeOllama(BaseHTTPRequestHandler):
         self.send_header("Transfer-Encoding", "chunked")        # as Ollama does
         self.end_headers()
         try:
+            if isinstance(reply, dict) and "thought" in reply:        # it thought until the room ran out
+                self._line({"message": {"content": "", "thinking": reply["thought"]}})
+                self._line({"message": {"content": ""}, "done": True, "done_reason": "length", "eval_count": 10, "eval_duration": 10 ** 8})
+                return self.wfile.write(b"0\r\n\r\n")
             if isinstance(reply, dict):
                 self._line({"message": {"content": "", "tool_calls": [{"function": reply}]}})
             else:
@@ -137,8 +141,38 @@ class Chatting(Case):
         self.ask("Hard one", chat_id=chat, think=True)
         first, last = FakeOllama.asked[0], FakeOllama.asked[-1]
         self.assertEqual((first["think"], last["think"]), (False, True))
-        self.assertEqual(last["options"]["num_predict"] - first["options"]["num_predict"], llm.THINKING)
-        self.assertTrue(self.http.get(f"/chat/api/chats/{chat}").get_json()["think"])
+        self.assertEqual(last["options"]["num_predict"] - first["options"]["num_predict"], llm.THINKING[1])
+        self.assertEqual(self.http.get(f"/chat/api/chats/{chat}").get_json()["think"], 1)
+
+    def test_deep_gets_much_more_room_and_a_longer_context(self):
+        FakeOllama.script = ["It is 42", "Sums"]
+        chat, m = self.ask("What is 6 x 7?", think=2)
+        self.assertEqual((m["status"], m["text"]), ("done", "It is 42"))
+        deep, title = FakeOllama.asked
+        self.assertEqual((deep["think"], deep["options"]["num_predict"]), (True, llm.ANSWER + llm.THINKING[2]))
+        self.assertEqual(deep["options"]["num_ctx"], llm.NUM_CTX + llm.THINKING[2] - llm.THINKING[1])
+        self.assertEqual(title["options"]["num_ctx"], llm.NUM_CTX)
+        self.assertEqual(self.http.get(f"/chat/api/chats/{chat}").get_json()["think"], 2)
+
+    def test_thinking_until_the_room_runs_out_still_gets_an_answer(self):
+        for level in (1, 2):
+            with self.subTest(level):
+                FakeOllama.asked.clear()
+                FakeOllama.script = [{"thought": "six sevens are 42"}, "It is 42", "Sums"]
+                _, m = self.ask("What is 6 x 7?", think=level)
+                self.assertEqual((m["status"], m["text"], m["note"]), ("done", "It is 42", ""))
+                first, second = FakeOllama.asked[:2]
+                self.assertFalse(second["think"])
+                self.assertEqual(first["options"]["num_ctx"], second["options"]["num_ctx"])      # or the model would load again
+                self.assertIn("six sevens are 42", second["messages"][-1]["content"])
+
+    def test_only_real_levels_and_only_for_models_that_think(self):
+        for bad in (3, -1, "2", [], None, {}):
+            self.ask("Hi", think=bad)
+            self.assertFalse([a for a in FakeOllama.asked if a["think"]], bad)
+        FakeOllama.asked.clear()
+        self.ask("Hi", model="plain:1b", think=2)
+        self.assertFalse([a for a in FakeOllama.asked if "think" in a])
 
     def test_a_model_that_does_not_fit_the_card_is_left_to_ollama(self):
         FakeOllama.refuse_gpu, FakeOllama.script = True, ["Fine"]
@@ -453,6 +487,14 @@ class Small(unittest.TestCase):
         self.assertEqual((out[0]["content"], out[1]["role"], out[-1]["content"]), ("S", "user", "last"))
         one = llm.fit([msgs[0], {"role": "user", "content": "x"}, {"role": "tool", "content": "page " * 40000}])
         self.assertLessEqual(sum(map(llm._size, one)), llm.NUM_CTX - llm.ANSWER - 500)
+
+    def test_making_room_keeps_the_question_and_what_the_chat_adds(self):
+        msgs = [{"role": "system", "content": "S"}, {"role": "user", "content": "old " * 3000}, {"role": "assistant", "content": "older answer"},
+                {"role": "user", "content": "the question"}, {"role": "tool", "content": "page " * 9000}]
+        for level in (0, 1, 2):
+            out = llm.fit(msgs, level, [{"role": "user", "content": "your notes"}])
+            self.assertEqual([m["content"][:12] for m in out], ["S", "the question", "page page pa", "your notes"])
+            self.assertLessEqual(sum(map(llm._size, out)), llm.context(level) - llm.ANSWER - llm.THINKING[level] - 500)
 
     def test_each_account_has_its_own_folder(self):
         self.assertEqual(people.folder("b", "owner"), "b")

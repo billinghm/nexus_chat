@@ -11,7 +11,7 @@ from . import settings
 from .ollama_queue import NUM_CTX
 
 ANSWER = 2400                   # the most tokens in one reply; kept free in the context
-THINKING = 2600                 # and this many more when it thinks first
+THINKING = {0: 0, 1: 2600, 2: 12600}    # and this many more to think first: Fast, Think, Deep
 LOAD_TIMEOUT = 180              # a model read off a disk for the first time takes a while
 
 
@@ -64,12 +64,19 @@ def _size(m: dict) -> int:
     return tokens(m.get("content") or "") + (tokens(json.dumps(m["tool_calls"])) if m.get("tool_calls") else 0)
 
 
-def fit(messages: list[dict], think: bool = False) -> list[dict]:
+def context(think: int | None) -> int:
+    """Deep gets a longer context for its thinking, so as much of the chat still fits. The
+    model takes a few seconds to load again when this changes."""
+    return NUM_CTX + max(0, THINKING[think or 0] - THINKING[1])
+
+
+def fit(messages: list[dict], think: int = 0, more: list[dict] = ()) -> list[dict]:
     """The messages, cut to what the model can hold: the oldest go first, but never the
-    instructions or what's happened since your last message; then web text is shortened."""
-    room = NUM_CTX - ANSWER - (THINKING if think else 0) - 500
-    messages = [dict(m) for m in messages]
+    instructions or what's happened since your last message; then web text is shortened.
+    more: added after your last message, by the chat itself."""
+    room = context(think) - ANSWER - THINKING[think] - 500
     last = max((i for i, m in enumerate(messages) if m["role"] == "user"), default=0)
+    messages = [dict(m) for m in (*messages, *more)]
     while sum(map(_size, messages)) > room and last > 1:
         del messages[1]
         last -= 1
@@ -85,10 +92,12 @@ def fit(messages: list[dict], think: bool = False) -> list[dict]:
     return messages
 
 
-def chat(model: str, messages: list[dict], tools=None, think: bool | None = None, limit: int = ANSWER, temperature: float = 0.5):
+def chat(model: str, messages: list[dict], tools=None, think: int | None = None, limit: int = ANSWER, temperature: float = 0.5, ctx: int = 0):
     """Yields Ollama's pieces as they come: {"message": {content, thinking, tool_calls}, "done", ...}.
-    think: whether to think first; None for a model that can't be asked."""
-    options = {"num_ctx": NUM_CTX, "num_predict": limit + (THINKING if think else 0), "temperature": temperature}
+    think: 0 not at all, 1 or 2 how much room for it (Ollama itself only knows on and off);
+    None for a model that can't be asked. ctx: the context to use, if not that level's own."""
+    ctx = ctx or context(think)
+    options = {"num_ctx": ctx, "num_predict": limit + THINKING[think or 0], "temperature": temperature}
     layers = settings.get("CHAT_NUM_GPU", "99")
     # Ollama is careful and leaves part of a model that would just fit off the card, which
     # makes it several times slower. Ask for all of it, and let Ollama decide if that fails.
@@ -99,7 +108,7 @@ def chat(model: str, messages: list[dict], tools=None, think: bool | None = None
         if tools:
             body["tools"] = tools
         if think is not None:
-            body["think"] = think
+            body["think"] = bool(think)
         try:
             r = requests.post(f"{settings.ollama_url()}/api/chat", json=body, stream=True, timeout=(5, LOAD_TIMEOUT))
         except requests.Timeout:
@@ -120,7 +129,7 @@ def chat(model: str, messages: list[dict], tools=None, think: bool | None = None
                     piece = json.loads(line)
                     if piece.get("error"):
                         raise ModelError("The model stopped with an error")
-                    if piece.get("done") and (piece.get("prompt_eval_count") or 0) >= NUM_CTX - 1:
+                    if piece.get("done") and (piece.get("prompt_eval_count") or 0) >= ctx - 1:
                         raise ModelError("This chat has grown too long for the model")
                     yield piece
             except (requests.RequestException, ValueError):

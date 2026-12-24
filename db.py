@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS chats (
     named INTEGER NOT NULL DEFAULT 0,       -- 1: titled by the model or by hand
     model TEXT,
     web TEXT NOT NULL DEFAULT 'auto',
-    think INTEGER NOT NULL DEFAULT 0,
+    think INTEGER NOT NULL DEFAULT 0,       -- 0 Fast, 1 Think, 2 Deep
     created REAL NOT NULL,
     updated REAL NOT NULL,
     summary TEXT NOT NULL DEFAULT '',       -- of the messages up to summary_to, which the model no longer gets

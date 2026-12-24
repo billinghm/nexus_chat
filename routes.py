@@ -7,7 +7,7 @@
     POST /chat/api/chats/<id>/rename         {title}
     POST /chat/api/chats/<id>/delete
     GET  /chat/api/models                    what can be picked, and what searches the web
-    POST /chat/api/send                      {chat_id?, text, model, web: auto|always|reddit|off, think}
+    POST /chat/api/send                      {chat_id?, text, model, web: auto|always|reddit|off, think: 0|1|2}
     GET  /chat/api/messages/<id>/stream      an answer as it's written (server-sent events)
     POST /chat/api/messages/<id>/stop
     POST /chat/api/messages/<id>/retry       {model, web, think}: the last answer again
@@ -27,6 +27,7 @@ from .db import RUNNING, add_message, connect, save
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 WEB = ("auto", "always", "reddit", "off")
+THINK = (0, 1, 2)               # Fast, Think, Deep
 TEXT_MAX = 24000
 STREAM_S = 50                   # then the page connects again, so no request is ever a long one
 
@@ -128,7 +129,7 @@ def chat(chat_id):
     if any([worker.tidy(where, r) for r in rows]):
         with connect(where) as conn:
             rows = conn.execute("SELECT * FROM messages WHERE chat_id = ? ORDER BY id", (chat_id,)).fetchall()
-    return jsonify(id=c["id"], title=c["title"], model=c["model"], web=c["web"], think=bool(c["think"]),
+    return jsonify(id=c["id"], title=c["title"], model=c["model"], web=c["web"], think=c["think"],
                    summary=render.html(c["summary"]) if c["summary"] else "", summary_to=c["summary_to"], messages=[shown(r) for r in rows])
 
 
@@ -169,7 +170,7 @@ def choice(data: dict) -> tuple[str, str, int]:
     found = llm.models()
     model = data.get("model")
     return (model if any(m["name"] == model for m in found) else llm.default_model(found),
-            data.get("web") if data.get("web") in WEB else "auto", int(data.get("think") is True))
+            data.get("web") if data.get("web") in WEB else "auto", int(data["think"]) if data.get("think") in THINK else 0)
 
 
 def busy(where: str, conn, chat_id: int) -> bool:

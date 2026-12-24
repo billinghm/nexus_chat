@@ -3,13 +3,18 @@
     var $ = function (id) { return document.getElementById(id); };
     var home = document.body.dataset.home;
     var thread = $("thread"), scroll = $("scroll"), text = $("text"), main = $("main"), list = $("list");
-    var state = { chat: null, chats: [], running: null, source: null, models: [], model: "", web: "auto", think: false, search: "", load: 0 };
+    var state = { chat: null, chats: [], running: null, source: null, models: [], model: "", web: "auto", think: 0, search: "", load: 0 };
     var WEB = {
         auto: ["auto", "Auto", "The model decides"],
         always: ["always", "Always", "Search before answering"],
         reddit: ["Reddit", "Reddit", "Search Reddit before answering"],
         off: ["off", "Off", "Only the model"]
     };
+    var THINK = [
+        ["Fast", "Answers straight away"],
+        ["Think", "Thinks first: slower, better on hard questions"],
+        ["Deep", "Thinks for much longer, for hard questions: slowest"]
+    ];
     var ICONS = {
         search: "M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13ZM20 20l-4.8-4.8",
         read: "M6 3.5h8l4 4v13H6ZM9 12h6M9 16h6",
@@ -108,8 +113,13 @@
         if (keep) remember("model", name);
         $("think").hidden = !state.models.some(function (m) { return m.name === name && m.thinks; });
     }
-    function setThink(on) { state.think = !!on; $("think").setAttribute("aria-pressed", String(state.think)); }
-    $("think").addEventListener("click", function () { setThink(!state.think); remember("think", state.think ? "1" : ""); });
+    function setThink(level, keep) {
+        state.think = THINK[Number(level)] ? Number(level) : 0;
+        $("think").dataset.on = state.think;
+        $("think").querySelector(".ch-chip span").textContent = THINK[state.think][0];
+        menu("think", THINK.map(function (t, i) { return { value: i, name: t[0], detail: t[1] }; }), state.think, function (v) { setThink(v, true); });
+        if (keep) remember("think", state.think);
+    }
     function setWeb(value, keep) {
         state.web = WEB[value] ? value : "auto";
         $("web").dataset.on = state.web;

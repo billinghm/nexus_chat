@@ -35,6 +35,7 @@ CALLS = 3                       # and at once
 PAGE_CHARS = 9000               # of a page, to the model
 SAVE_EVERY = 0.12               # seconds
 START_GRACE = 25                # a job not yet holding its lock this long after being asked for never will
+NOTES = 6000                    # characters of its thinking it gets back, if it ran out of room before answering
 CITE = ("The numbers in [ ] above are the sources. Put the number straight after each fact you take from one, like [1], "
         "and don't list the sources at the end: they are shown already.")
 URL = re.compile(r"https?://[^\s<>\"'`\])}]+")
@@ -295,7 +296,7 @@ def answer_it(answer: Answer, message, messages: list[dict], summary: str = "", 
     model, mode = message["model"], message["web"] or "auto"
     can = next((m for m in llm.models() if m["name"] == model), {})
     tools = TOOLS if can.get("tools") and mode != "off" else None
-    think = bool(message["think"]) if can.get("thinks") else None
+    think = message["think"] if can.get("thinks") else None
     names = {t["function"]["name"] for t in TOOLS}
     asked = messages[-1]["content"]
     system = instructions(mode, bool(tools))
@@ -312,6 +313,25 @@ def answer_it(answer: Answer, message, messages: list[dict], summary: str = "", 
             messages.append({"role": "tool", "tool_name": (call.get("function") or {}).get("name") or "",
                              "content": f"{told}\n\n{CITE}" if told.startswith("[") else told})
 
+    def count(piece: dict) -> bool:
+        """Add up a finished reply; whether it was cut off."""
+        stats["tokens"] += piece.get("eval_count") or 0
+        stats["seconds"] += (piece.get("eval_duration") or 0) / 1e9
+        stats["cut"] = piece.get("done_reason") == "length"
+        return stats["cut"]
+
+    def out_of_room(messages: list[dict], thought: str) -> str:
+        """It thought until there was no room left to answer: answer from what it had."""
+        text = ""
+        ask = f"Your thinking on this so far:\n{thought[-NOTES:]}\n\nStop thinking now and answer my question from it. Say so if you aren't sure."
+        for piece in llm.chat(model, llm.fit(messages, 0, [{"role": "user", "content": ask}]), None, 0, ctx=llm.context(think)):
+            text += (piece.get("message") or {}).get("content") or ""
+            answer.note = ""
+            answer.text(text)
+            if piece.get("done"):
+                count(piece)
+        return text
+
     # An address in your message is read straight away, whether or not the model would think to.
     links = list(dict.fromkeys(key(u) for u in URL.findall(asked)))[:2]
     if links and mode != "off":
@@ -323,20 +343,21 @@ def answer_it(answer: Answer, message, messages: list[dict], summary: str = "", 
 
     for round_ in range(ROUNDS + 1):
         offer = tools if round_ < ROUNDS else None      # the last time round it has to answer
-        content, calls = "", []
+        content, thought, calls, cut = "", "", [], False
         answer.say("Thinking")
-        for piece in llm.chat(model, llm.fit(messages, bool(think)), offer, think):
+        for piece in llm.chat(model, llm.fit(messages, think or 0), offer, think):
             part = piece.get("message") or {}
             calls += part.get("tool_calls") or []
+            thought += part.get("thinking") or ""
             if part.get("content"):
                 content += part["content"]
                 if not (offer and llm.may_be_call(content)):
                     answer.note = ""
                     answer.text(content)
             if piece.get("done"):
-                stats["tokens"] += piece.get("eval_count") or 0
-                stats["seconds"] += (piece.get("eval_duration") or 0) / 1e9
-                stats["cut"] = piece.get("done_reason") == "length"
+                cut = count(piece)
+        if think and cut and not content.strip() and not calls:
+            content = out_of_room(messages, thought)
         if offer and not calls:
             calls = llm.calls_in_text(content, names)
         if offer and not calls and mode in ("always", "reddit") and not answer.steps:
