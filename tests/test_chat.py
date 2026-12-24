@@ -11,6 +11,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
+import requests
 from flask import Flask
 
 from nexus_chat import llm, nexus_chat_bp, people, render, settings, web, worker
@@ -86,6 +87,9 @@ class Case(unittest.TestCase):
         starts = mock.patch.object(worker, "start", self._start)
         starts.start()
         self.addCleanup(starts.stop)
+        gap = mock.patch.object(web, "GAP", 0)
+        gap.start()
+        self.addCleanup(gap.stop)
 
     def _start(self, folder, message_id):
         t = threading.Thread(target=worker.run, args=(folder, message_id), daemon=True)
@@ -193,6 +197,54 @@ class Chatting(Case):
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0], 0)
 
 
+class LongChats(Case):
+    def test_the_older_part_becomes_a_summary_and_nothing_is_lost(self):
+        FakeOllama.script = ["Noted", "Name"]
+        chat, _ = self.ask("My dog is Rex. See https://example.com/rex")
+        for i in range(5):
+            FakeOllama.script = [f"answer{i} " + "word " * 900] if i < 4 else ["The dog is Rex.", "It ends well"]
+            chat, m = self.ask(f"question{i}", chat_id=chat)
+        summing, asked = FakeOllama.asked[-2]["messages"][0]["content"], FakeOllama.asked[-1]["messages"]
+        self.assertIn("My dog is Rex", summing)
+        self.assertFalse(FakeOllama.asked[-2]["think"])
+        self.assertIn("The dog is Rex.", asked[0]["content"])
+        self.assertEqual((asked[1]["role"], asked[-1]["content"], m["text"]), ("user", "question4", "It ends well"))
+        self.assertNotIn("My dog is Rex", "".join(x["content"] for x in asked))
+        d = self.http.get(f"/chat/api/chats/{chat}").get_json()
+        self.assertEqual((len(d["messages"]), d["messages"][0]["text"][:13], d["summary"].strip()), (12, "My dog is Rex", "<p>The dog is Rex.</p>"))
+        # Next time: the same summary, not made again, and a link from before it can still be opened.
+        n = len(FakeOllama.asked)
+        FakeOllama.script = [{"name": "read_page", "arguments": {"url": "https://example.com/rex"}}, "Yes"]
+        with mock.patch.object(web, "read_page", return_value={"title": "R", "url": "u", "text": "Rex"}) as read:
+            self.ask("And the link?", chat_id=chat)
+        read.assert_called_once()
+        self.assertEqual(len(FakeOllama.asked) - n, 2)
+        self.assertIn("The dog is Rex.", FakeOllama.asked[-1]["messages"][0]["content"])
+
+    def test_a_short_chat_is_left_alone_and_one_huge_message_still_works(self):
+        FakeOllama.script = ["Big", "Name", "The gist", "Fine"]
+        chat, _ = self.ask("x" * 23000)
+        self.assertEqual(self.http.get(f"/chat/api/chats/{chat}").get_json()["summary"], "")
+        FakeOllama.script = ["The gist", "The gist", "Fine"]
+        _, m = self.ask("ok", chat_id=chat)
+        self.assertEqual(m["status"], "done")
+        for a in FakeOllama.asked:
+            self.assertLess(sum(llm._size(x) for x in a["messages"]), llm.NUM_CTX - llm.ANSWER)
+
+    def test_a_database_from_before_gets_the_columns(self):
+        import sqlite3
+        from nexus_chat import db
+        folder = os.path.join(self.dir, "old")
+        os.makedirs(folder)
+        c = sqlite3.connect(db.path(folder))
+        c.execute("CREATE TABLE chats (id INTEGER PRIMARY KEY, title TEXT, updated REAL)")
+        c.execute("INSERT INTO chats VALUES (1, 'Kept', 1)")
+        c.commit()
+        c.close()
+        with connect(folder) as conn:
+            self.assertEqual(tuple(conn.execute("SELECT title, summary, summary_to FROM chats").fetchone()), ("Kept", "", 0))
+
+
 class RealProcess(Case):
     """The job as it really runs, in its own process."""
 
@@ -229,10 +281,10 @@ class Web(Case):
 
     def test_search_then_answer_with_its_source(self):
         FakeOllama.script = [{"name": "web_search", "arguments": {"query": "who won"}}, "Ann won [1]. Not [7]."]
-        with mock.patch.object(web, "search", return_value=self.FOUND) as search:
+        with mock.patch.object(web, "search", return_value=(self.FOUND, "Someone")) as search:
             _, m = self.ask("Who won?")
-        search.assert_called_once_with("who won")
-        self.assertEqual(m["steps"], [{"kind": "search", "text": "who won", "count": 1}])
+        search.assert_called_once_with("who won", "")
+        self.assertEqual(m["steps"], [{"kind": "search", "text": "who won", "count": 1, "by": "Someone"}])
         self.assertEqual(m["sources"], [{"n": 1, "title": "Racing", "url": "https://example.com/race"}])
         self.assertIn('href="https://example.com/race"', m["html"])
         self.assertEqual(m["text"], "Ann won [1]. Not.")
@@ -240,15 +292,15 @@ class Web(Case):
 
     def test_a_call_written_out_as_text_is_made_and_not_shown(self):
         FakeOllama.script = ['<tool_call>\n{"name": "web_search", "arguments": {"query": "x"}}\n</tool_call>', "Done"]
-        with mock.patch.object(web, "search", return_value=self.FOUND):
+        with mock.patch.object(web, "search", return_value=(self.FOUND, "Someone")):
             _, m = self.ask("?")
         self.assertEqual((m["text"], len(m["steps"])), ("Done", 1))
 
     def test_always_searches_even_if_the_model_would_not(self):
         FakeOllama.script = ["I just know", "Ann [1]"]
-        with mock.patch.object(web, "search", return_value=self.FOUND) as search:
+        with mock.patch.object(web, "search", return_value=(self.FOUND, "Someone")) as search:
             _, m = self.ask("Who won?", web="always")
-        search.assert_called_once_with("Who won?")
+        search.assert_called_once_with("Who won?", "")
         self.assertEqual(m["text"], "Ann [1]")
 
     def test_off_means_off(self):
@@ -276,16 +328,62 @@ class Web(Case):
 
     def test_it_cannot_search_for_ever(self):
         FakeOllama.script = [{"name": "web_search", "arguments": {"query": str(i)}} for i in range(worker.ROUNDS)] + ["Enough"]
-        with mock.patch.object(web, "search", return_value=self.FOUND):
+        with mock.patch.object(web, "search", return_value=(self.FOUND, "Someone")):
             _, m = self.ask("?")
         self.assertEqual((m["text"], len(m["steps"]), len(m["sources"])), ("Enough", worker.ROUNDS, 1))
 
-    def test_the_key_decides_who_searches(self):
-        self.assertEqual(web.provider(), "Wikipedia")
-        with mock.patch.dict(os.environ, {"OLLAMA_API_KEY": "k"}):
-            self.assertEqual(web.provider(), "Ollama")
-            with mock.patch.dict(os.environ, {"TAVILY_API_KEY": "k"}):
-                self.assertEqual(web.provider(), "Tavily")
+    PARALLEL = {"result": {"isError": False, "content": [{"type": "text", "text": json.dumps(
+        {"results": [{"title": "P", "url": "https://p.example/", "excerpts": ["one", "two"]}, {"title": "bad", "url": "javascript:x"}]})}]}}
+    EXA = {"result": {"content": [{"type": "text", "text": (
+        "Title: First\nURL: https://e.example/1\nPublished: N/A\nAuthor: N/A\nHighlights:\nSome text.\nTitle: not one\n\n---\n\n"
+        "Title: Second\nURL: https://e.example/2\nPublished: N/A\nHighlights:\nMore.")}]}}
+
+    def reply(self, data, code=200, event=False):
+        r = requests.Response()
+        r.status_code = code
+        r._content = (b"event: message\ndata: " if event else b"") + json.dumps(data).encode() + b"\n\n"
+        return r
+
+    def test_services_are_asked_in_turn(self):
+        refused = {"result": {"isError": True, "content": [{"type": "text", "text": "limit"}]}}
+        with mock.patch.object(web.requests, "post", return_value=self.reply(self.PARALLEL)) as post:
+            self.assertEqual(web.search(" a  b "), ([{"title": "P", "url": "https://p.example/", "text": "one ... two"}], "Parallel"))
+        self.assertEqual(post.call_args.kwargs["json"]["params"]["arguments"], {"objective": "a b", "search_queries": ["a b"]})
+        with mock.patch.object(web.requests, "post", side_effect=[self.reply({}, 429), self.reply(self.EXA, event=True)]):
+            found, by = web.search("x")
+        self.assertEqual((by, [r["url"] for r in found], found[0]["text"]),
+                         ("Exa", ["https://e.example/1", "https://e.example/2"], "Some text. Title: not one ---"))
+        wiki = {"query": {"pages": {"1": {"title": "W", "fullurl": "https://w.example/", "extract": "w", "index": 1}}}}
+        with mock.patch.object(web.requests, "post", side_effect=[requests.Timeout(), self.reply(refused, event=True)]), \
+                mock.patch.object(web.requests, "get", return_value=self.reply(wiki)):
+            self.assertEqual(web.search("x")[1], "Wikipedia")
+        with mock.patch.object(web.requests, "post", side_effect=requests.Timeout()), \
+                mock.patch.object(web.requests, "get", side_effect=requests.Timeout()), self.assertRaises(web.WebError):
+            web.search("x")
+
+    def test_one_site_only(self):
+        self.assertEqual(web.split_site("best grinder site:www.Reddit.com/r/x"), ("best grinder", "reddit.com"))
+        self.assertEqual(web.split_site("x", "https://old.reddit.com/"), ("x", "old.reddit.com"))
+        self.assertEqual(web.split_site("x", "not a site"), ("x", ""))
+        for url, ok in (("https://www.reddit.com/r/a", True), ("https://reddit.com.evil.io/", False), ("https://notreddit.com/", False)):
+            self.assertEqual(web.on_site(url, "reddit.com"), ok, url)
+        with mock.patch.object(web.requests, "post", return_value=self.reply(self.PARALLEL)) as post, \
+                mock.patch.object(web.requests, "get") as wiki, self.assertRaises(web.WebError):
+            web.search("grinder", "reddit.com")         # results from elsewhere don't count
+        self.assertEqual(post.call_args_list[0].kwargs["json"]["params"]["arguments"]["search_queries"], ["site:reddit.com grinder"])
+        wiki.assert_not_called()
+
+    def test_reddit_is_searched_whatever_the_model_asks(self):
+        FakeOllama.script = [{"name": "web_search", "arguments": {"query": "grinder", "site": "example.com"}}, "People like it [1]"]
+        with mock.patch.object(web, "search", return_value=(self.FOUND, "Someone")) as search:
+            _, m = self.ask("Best grinder?", web="reddit")
+        search.assert_called_once_with("grinder", "reddit.com")
+        self.assertEqual(m["steps"][0]["site"], "reddit.com")
+
+    def test_a_key_goes_first(self):
+        with mock.patch.dict(os.environ, {"OLLAMA_API_KEY": "k", "TAVILY_API_KEY": "k"}):
+            self.assertEqual(web.providers(), ["Tavily", "Ollama", "Parallel", "Exa", "Wikipedia"])
+        self.assertEqual(self.http.get("/chat/api/models").get_json()["search"], "Parallel")
 
 
 class Pages(unittest.TestCase):

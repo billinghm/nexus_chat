@@ -7,7 +7,7 @@
     POST /chat/api/chats/<id>/rename         {title}
     POST /chat/api/chats/<id>/delete
     GET  /chat/api/models                    what can be picked, and what searches the web
-    POST /chat/api/send                      {chat_id?, text, model, web: auto|always|off, think}
+    POST /chat/api/send                      {chat_id?, text, model, web: auto|always|reddit|off, think}
     GET  /chat/api/messages/<id>/stream      an answer as it's written (server-sent events)
     POST /chat/api/messages/<id>/stop
     POST /chat/api/messages/<id>/retry       {model, web, think}: the last answer again
@@ -26,7 +26,7 @@ from . import nexus_chat_bp as bp
 from .db import RUNNING, add_message, connect, save
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
-WEB = ("auto", "always", "off")
+WEB = ("auto", "always", "reddit", "off")
 TEXT_MAX = 24000
 STREAM_S = 50                   # then the page connects again, so no request is ever a long one
 
@@ -128,7 +128,8 @@ def chat(chat_id):
     if any([worker.tidy(where, r) for r in rows]):
         with connect(where) as conn:
             rows = conn.execute("SELECT * FROM messages WHERE chat_id = ? ORDER BY id", (chat_id,)).fetchall()
-    return jsonify(id=c["id"], title=c["title"], model=c["model"], web=c["web"], think=bool(c["think"]), messages=[shown(r) for r in rows])
+    return jsonify(id=c["id"], title=c["title"], model=c["model"], web=c["web"], think=bool(c["think"]),
+                   summary=render.html(c["summary"]) if c["summary"] else "", summary_to=c["summary_to"], messages=[shown(r) for r in rows])
 
 
 @bp.post("/api/chats/<int:chat_id>/rename")
@@ -157,8 +158,8 @@ def models():
     try:
         found = llm.models()
     except llm.ModelError as exc:
-        return jsonify(models=[], default="", search=web.provider(), error=str(exc))
-    return jsonify(models=found, default=llm.default_model(found), search=web.provider())
+        return jsonify(models=[], default="", search=web.providers()[0], error=str(exc))
+    return jsonify(models=found, default=llm.default_model(found), search=web.providers()[0])
 
 
 # --- asking ------------------------------------------------------------------------------------
@@ -259,13 +260,13 @@ def stream(message_id):
         while time.monotonic() < end:
             with connect(where) as conn:
                 row = conn.execute("SELECT * FROM messages WHERE id = ?", (message_id,)).fetchone()
-                title = conn.execute("SELECT title FROM chats WHERE id = ?", (row["chat_id"],)).fetchone()["title"] if row else ""
+                c = conn.execute("SELECT title, summary_to FROM chats WHERE id = ?", (row["chat_id"],)).fetchone() if row else None
             if row is None:
                 yield "event: gone\ndata: {}\n\n"
                 return
             if row["rev"] != rev:
                 rev, quiet = row["rev"], 0.0
-                yield f"data: {json.dumps({**shown(row), 'title': title}, ensure_ascii=False)}\n\n"
+                yield f"data: {json.dumps({**shown(row), 'title': c['title'], 'compacted': bool(c['summary_to'])}, ensure_ascii=False)}\n\n"
                 if row["status"] not in RUNNING:
                     return
             elif quiet >= 5:

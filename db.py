@@ -27,7 +27,9 @@ CREATE TABLE IF NOT EXISTS chats (
     web TEXT NOT NULL DEFAULT 'auto',
     think INTEGER NOT NULL DEFAULT 0,
     created REAL NOT NULL,
-    updated REAL NOT NULL
+    updated REAL NOT NULL,
+    summary TEXT NOT NULL DEFAULT '',       -- of the messages up to summary_to, which the model no longer gets
+    summary_to INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS chats_updated ON chats(updated);
 CREATE TABLE IF NOT EXISTS messages (
@@ -51,6 +53,7 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE INDEX IF NOT EXISTS messages_chat ON messages(chat_id, id);
 """
+ADDED = {"summary": "TEXT NOT NULL DEFAULT ''", "summary_to": "INTEGER NOT NULL DEFAULT 0"}      # to chats, since the first version
 RUNNING = ("queued", "working")
 _made: set[str] = set()              # databases this process has already checked the tables of
 
@@ -72,6 +75,14 @@ def connect(folder: str):
             conn.execute("PRAGMA journal_mode = WAL")
         if new or path(folder) not in _made:
             conn.executescript(SCHEMA)
+            have = {r["name"] for r in conn.execute("PRAGMA table_info(chats)")}
+            for name, kind in ADDED.items():
+                if name not in have:
+                    try:
+                        conn.execute(f"ALTER TABLE chats ADD COLUMN {name} {kind}")
+                    except sqlite3.OperationalError as exc:     # another process just did
+                        if "duplicate column" not in str(exc):
+                            raise
             _made.add(path(folder))
         with conn:
             yield conn

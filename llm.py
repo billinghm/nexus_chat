@@ -43,6 +43,11 @@ def models() -> list[dict]:
     return _models[2]
 
 
+def no_thinking(model: str) -> bool | None:
+    """For chat(think=...), when an answer should come straight away."""
+    return False if any(m["name"] == model and m["thinks"] for m in models()) else None
+
+
 def default_model(found: list[dict]) -> str:
     names = [m["name"] for m in found]
     want = settings.get("CHAT_MODEL", settings.DEFAULT_MODEL)

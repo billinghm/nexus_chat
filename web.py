@@ -1,8 +1,8 @@
 """The web, for the model: search, and the text of a page.
 
-Search uses a service made for programs, whichever has a key (settings.py), and
-Wikipedia's own search when there is none. Only the search words leave this
-machine, never the chat.
+Search uses services made for programs: one you have a key for (settings.py), else
+those that are free without one, in turn: Parallel, Exa, Wikipedia. Only the search
+words leave this machine, never the chat.
 
 A page is only text to the model, and could say anything. So a page can't make
 the model fetch an address of its choosing (worker.py allows only addresses you
@@ -13,7 +13,9 @@ for every redirect as well.
 from __future__ import annotations
 
 import ipaddress
+import json
 import re
+import time
 from urllib.parse import urlsplit
 
 import requests
@@ -29,6 +31,9 @@ TIMEOUT = (6, 12)
 MAX_BYTES = 3_000_000
 MAX_REDIRECTS = 5
 RESULTS = 5
+TEXT = 1800                     # characters of each result, to the model
+GAP = 1.5                       # seconds between searches: Parallel refuses two at once
+SITE = re.compile(r"[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}")
 
 
 class WebError(Exception):
@@ -37,32 +42,49 @@ class WebError(Exception):
 
 # --- search ------------------------------------------------------------------------------------
 
-def provider() -> str:
-    if settings.get("TAVILY_API_KEY"):
-        return "Tavily"
-    if settings.get("OLLAMA_API_KEY"):
-        return "Ollama"
-    return "Wikipedia"
+def providers() -> list[str]:
+    """Who to ask, in order: the next only if one doesn't answer or its limit is used up."""
+    keyed = [name for name, key in (("Tavily", "TAVILY_API_KEY"), ("Ollama", "OLLAMA_API_KEY")) if settings.get(key)]
+    return keyed + ["Parallel", "Exa", "Wikipedia"]
 
 
-def search(query: str) -> list[dict]:
-    """[{title, url, text}], best first."""
-    query = " ".join(query.split())[:300]
-    name = provider()
-    try:
-        found = {"Tavily": _tavily, "Ollama": _ollama, "Wikipedia": _wikipedia}[name](query)
-    except requests.HTTPError as exc:
-        code = exc.response.status_code
-        why = {401: "it refused the key", 403: "it refused the key", 429: "its limit is used up for now",
-               432: "its limit is used up for now"}.get(code, f"it answered with an error ({code})")
-        raise WebError(f"{name} search didn't work: {why}") from None
-    except (requests.RequestException, ValueError, KeyError, TypeError):
-        raise WebError(f"{name} search didn't answer") from None
-    return [r for r in found if r["url"].startswith(("http://", "https://"))][:RESULTS]
+def split_site(query: str, site: str = "") -> tuple[str, str]:
+    """The words, and the one site to look on (reddit.com), given apart or as site:reddit.com."""
+    for word in re.findall(r"\bsite:(\S+)", query):
+        site = site or word
+    site = re.sub(r"^(https?://)?(www\.)?", "", site.strip().lower()).split("/")[0]
+    return " ".join(re.sub(r"\bsite:\S+", "", query).split())[:300], site if SITE.fullmatch(site) else ""
+
+
+def on_site(url: str, site: str) -> bool:
+    host = (urlsplit(url).hostname or "").lower()
+    return not site or host == site or host.endswith("." + site)
+
+
+_last = 0.0
+
+
+def search(query: str, site: str = "") -> tuple[list[dict], str]:
+    """([{title, url, text}], best first; who found them). site: only there."""
+    global _last
+    query, site = split_site(query, site)
+    time.sleep(max(0.0, _last + GAP - time.monotonic()))
+    _last = time.monotonic()
+    ask = {"Tavily": _tavily, "Ollama": _ollama, "Parallel": _parallel, "Exa": _exa, "Wikipedia": _wikipedia}
+    answered = False
+    for name in providers():
+        try:
+            found = [r for r in ask[name](query, site) if r["url"].startswith(("http://", "https://")) and on_site(r["url"], site)][:RESULTS]
+        except (requests.RequestException, ValueError, KeyError, TypeError, IndexError, AttributeError):
+            continue
+        answered = True
+        if found or (name == "Wikipedia" and not site):
+            return found, name
+    raise WebError(f"nothing was found on {site}" if site and answered else "no search service answered")
 
 
 def _result(title, url, text) -> dict:
-    return {"title": " ".join(str(title or url).split())[:200], "url": str(url or ""), "text": " ".join(str(text or "").split())[:1200]}
+    return {"title": " ".join(str(title or url).split())[:200], "url": str(url or ""), "text": " ".join(str(text or "").split())[:TEXT]}
 
 
 def _post(url: str, key: str, body: dict) -> dict:
@@ -71,19 +93,50 @@ def _post(url: str, key: str, body: dict) -> dict:
     return r.json()
 
 
-def _tavily(query):
+def _tavily(query, site):
     data = _post("https://api.tavily.com/search", settings.get("TAVILY_API_KEY"),
-                 {"query": query, "max_results": RESULTS, "search_depth": "basic"})
+                 {"query": query, "max_results": RESULTS, "search_depth": "basic", "include_domains": [site] if site else []})
     return [_result(r.get("title"), r.get("url"), r.get("content")) for r in data["results"]]
 
 
-def _ollama(query):
+def _ollama(query, site):
     data = _post("https://ollama.com/api/web_search", settings.get("OLLAMA_API_KEY"),
-                 {"query": query, "max_results": RESULTS})
+                 {"query": f"site:{site} {query}" if site else query, "max_results": RESULTS})
     return [_result(r.get("title"), r.get("url"), r.get("content")) for r in data["results"]]
 
 
-def _wikipedia(query):
+def _tool(url: str, name: str, args: dict) -> str:
+    """The text a tool of a public MCP server gives back. (MCP is how programs offer tools to
+    models: a JSON-RPC call, answered as JSON or as one server-sent event.)"""
+    r = requests.post(url, timeout=TIMEOUT, headers={"User-Agent": AGENT, "Accept": "application/json, text/event-stream"},
+                      json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}})
+    r.raise_for_status()
+    body = r.content.decode("utf-8", "replace")
+    events = [line[5:] for line in body.splitlines() if line.startswith("data:")]
+    result = json.loads(events[-1] if events else body)["result"]
+    if result.get("isError"):               # a used-up limit comes back this way too
+        raise ValueError("the tool refused")
+    return result["content"][0]["text"]
+
+
+def _parallel(query, site):
+    words = f"site:{site} {query}" if site else query
+    found = json.loads(_tool("https://search.parallel.ai/mcp", "web_search", {"objective": words, "search_queries": [words]}))["results"]
+    return [_result(r.get("title"), r.get("url"), " ... ".join(r.get("excerpts") or [])) for r in found]
+
+
+def _exa(query, site):
+    query = f"{query} {site}".strip()
+    text = _tool("https://mcp.exa.ai/mcp", "web_search_exa", {"query": query, "objective": query, "numResults": RESULTS})
+    # Title: ... / URL: ... / Published: ... / Author: ... / Highlights: then text, for each result
+    parts = re.split(r"(?:^|\n)Title: (.*)\nURL: (\S+)\n", text)[1:]
+    return [_result(parts[i], parts[i + 1], re.sub(r"^(?:Published|Author|Highlights):.*\n?", "", parts[i + 2], flags=re.M))
+            for i in range(0, len(parts), 3)]
+
+
+def _wikipedia(query, site):
+    if site and not site.endswith("wikipedia.org"):
+        return []
     r = requests.get("https://en.wikipedia.org/w/api.php", timeout=TIMEOUT, headers={"User-Agent": AGENT}, params={
         "action": "query", "format": "json", "generator": "search", "gsrsearch": query, "gsrlimit": RESULTS,
         "prop": "extracts|info", "exintro": 1, "explaintext": 1, "exchars": 1100, "exlimit": RESULTS, "inprop": "url"})

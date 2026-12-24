@@ -45,10 +45,15 @@ Models that can think first get a **Think** switch: slower, better on hard quest
 |---|---|
 | Auto | the model decides whether to search |
 | Always | it searches before it answers, whether it wants to or not |
+| Reddit | it searches Reddit before it answers |
 | Off | nothing goes out |
 
-Search uses Tavily if it has a key, else Ollama's service if that has one, else
-Wikipedia's own search, which needs none. A link in your message is always read first
+Search needs no account: it asks [Parallel](https://parallel.ai/mcp), and if that doesn't
+answer or its free limit is used up, [Exa](https://exa.ai/mcp), then Wikipedia. A Tavily or
+Ollama key, if there is one, goes first. The page says who found each set of results.
+The model can keep a search to one site, and does for opinions and recommendations (Reddit);
+`site:example.com` in your question does it too.
+Google isn't used: it doesn't allow programs to search, and sends them an empty page. A link in your message is always read first
 (unless the web is off). `[1]` in an answer opens that source; numbers and lists of
 sources that match nothing it was given are taken out, because small models invent them.
 
@@ -74,7 +79,10 @@ of its own and no pictures (`render.py`), on a page that may load nothing from o
 | `people.py` | in a portal with several accounts, a folder each |
 | `ollama_queue.py` | taking turns at the model with other programs on the machine |
 
-A long chat is cut from its oldest messages to fit the model. The chat's name comes from
+**Long chats.** The model sees the whole chat until it passes about 4,600 tokens (some
+3,000 words). Then the older part is summarised by the model, and it goes on with the
+summary and the latest messages. Nothing is deleted: the page still shows every message,
+with a line where the summary takes over that opens to show it. The chat's name comes from
 the model after the first answer, until you rename it.
 
 ## Tests

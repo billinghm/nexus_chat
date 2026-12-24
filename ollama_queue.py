@@ -6,10 +6,14 @@ on two things, through this file:
 
     NUM_CTX              one context size for everyone (OLLAMA_NUM_CTX overrides);
                          12288 fits the longest prompts seen (about 8,600 tokens
-                         plus the answer) and keeps most of the 7B model on a 6 GB GPU
+                         plus the answer) and still fits the 7B model on a 6 GB GPU
+    NUM_GPU              how many layers go on the graphics card: 99, all of them
+                         (OLLAMA_NUM_GPU overrides; set it empty to let Ollama decide)
+    send(post, url, body)  send a request with both, and again with Ollama deciding if
+                         the model didn't fit the card
     check_fit(reply)     raise if Ollama silently cut the prompt to fit
     with turn(app, what, on_wait=...):
-        requests.post(f"{OLLAMA_URL}/api/generate", ...)
+        send(requests.post, f"{OLLAMA_URL}/api/generate", {...}, timeout=...)
 
 turn() waits, first come first served, until no other app is using the model,
 calling on_wait(note) whenever who's ahead changes (note is None once it's this
@@ -38,8 +42,24 @@ except ImportError:          # Windows: no queue, no waiting
 
 VERSION = 1
 NUM_CTX = int(os.environ.get("OLLAMA_NUM_CTX") or 12288)
+# Left to itself Ollama keeps a margin, and puts part of a model that would only just fit
+# on the processor. That made the 7B model write 7 tokens a second instead of 55.
+_gpu = os.environ.get("OLLAMA_NUM_GPU", "99").strip()
+NUM_GPU = int(_gpu) if _gpu.lstrip("-").isdigit() else None
 POLL_S = 1.0
 STALE_S = 30                 # a waiter that hasn't checked in this long is gone
+
+
+def send(post, url: str, body: dict, **kw):
+    """post(url, json=body, **kw) (post is requests.post), with the shared context size and
+    the whole model on the graphics card. If that fails on Ollama's side, the card hadn't
+    the room: once more, with Ollama deciding how much goes on it."""
+    options = {**(body.get("options") or {}), "num_ctx": NUM_CTX}
+    if NUM_GPU is not None:
+        r = post(url, json={**body, "options": {**options, "num_gpu": NUM_GPU}}, **kw)
+        if r.status_code < 500:
+            return r
+    return post(url, json={**body, "options": options}, **kw)
 
 
 def check_fit(reply: dict) -> None:

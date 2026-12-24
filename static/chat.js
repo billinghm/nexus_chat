@@ -7,6 +7,7 @@
     var WEB = {
         auto: ["auto", "Auto", "The model decides"],
         always: ["always", "Always", "Search before answering"],
+        reddit: ["Reddit", "Reddit", "Search Reddit before answering"],
         off: ["off", "Off", "Only the model"]
     };
     var ICONS = {
@@ -201,8 +202,9 @@
             m.steps.forEach(function (s) {
                 var line = el("div", "ch-step" + (s.error ? " is-bad" : ""));
                 line.append(icon(s.kind), el("b", "", s.text));
+                if (s.site) line.append(el("em", "", s.site));
                 if (s.error) line.append(el("em", "", s.error));
-                else if (s.count != null) line.append(el("em", "", s.count + (s.count === 1 ? " result" : " results")));
+                else if (s.count != null) line.append(el("em", "", s.count + (s.count === 1 ? " result" : " results") + (s.by ? " · " + s.by : "")));
                 steps.append(line);
             });
             out.push(steps);
@@ -244,6 +246,18 @@
         box.replaceChildren.apply(box, out);
         return box;
     }
+    // Where the model stops seeing the messages themselves, and has this summary instead.
+    function summarised(d) {
+        var before = -1;
+        d.messages.forEach(function (m, i) { if (m.id <= d.summary_to) before = i; });
+        var old = thread.querySelector(".ch-sum");
+        if (old) old.remove();
+        if (before < 0 || !d.summary) return;
+        var box = el("details", "ch-sum");
+        var words = el("div", "ch-text"); words.innerHTML = d.summary;            // render.py makes it safe
+        box.append(el("summary", "", "Earlier messages summarised"), words);
+        thread.children[before].after(box);
+    }
     function onlyLastAgain() {
         var all = thread.querySelectorAll(".ch-again");
         all.forEach(function (b, i) { b.hidden = i !== all.length - 1; });
@@ -266,6 +280,7 @@
             if (now.title) { title(now.title); }
             if (now.status !== "queued" && now.status !== "working") {
                 leave(); onlyLastAgain(); loadList();
+                if (now.compacted) api("chats/" + state.chat).then(function (d) { if (d.id === state.chat) summarised(d); }, function () {});
                 setTimeout(loadList, 4000);                                    // the chat's name comes just after its first answer
             }
             if (stick) toEnd();
@@ -292,6 +307,7 @@
         if (d.model && (!state.models.length || state.models.some(function (m) { return m.name === d.model; }))) setModel(d.model);
         setWeb(d.web); setThink(d.think);
         thread.replaceChildren.apply(thread, d.messages.map(function (m) { return draw(m); }));
+        summarised(d);
         onlyLastAgain(); toEnd(); drawList();
         var last = d.messages[d.messages.length - 1];
         if (last && (last.status === "queued" || last.status === "working")) follow(last, thread.lastElementChild);
