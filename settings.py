@@ -5,6 +5,7 @@ answer, so adding a search key needs no restart).
     CHAT_MODEL        the model a new chat starts with
     CHAT_VISION_MODEL the model that looks at photos for one that can't see
     CHAT_NUM_GPU      layers to put on the graphics card; default 99, all of them
+    CHAT_CARD_GB      the card's memory; a bigger model is left to Ollama; default 6
     TAVILY_API_KEY    web search by Tavily
     OLLAMA_API_KEY    web search by Ollama's own service
 """

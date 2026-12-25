@@ -52,6 +52,15 @@ def no_thinking(model: str) -> bool | None:
     return False if any(m["name"] == model and m["thinks"] for m in models()) else None
 
 
+def fits_card(model: str) -> bool:
+    """Whether the whole model might go on the graphics card."""
+    try:
+        card = float(settings.get("CHAT_CARD_GB", "6"))
+    except ValueError:
+        card = 6.0
+    return next((m["bytes"] for m in models() if m["name"] == model), 0) < card * 1e9
+
+
 def eyes() -> str | None:
     """The model that looks at photos for one that can't see."""
     can = sorted((m for m in models() if m["sees"]), key=lambda m: m["bytes"])
@@ -115,7 +124,9 @@ def chat(model: str, messages: list[dict], tools=None, think: int | None = None,
     layers = settings.get("CHAT_NUM_GPU", "99")
     # Ollama is careful and leaves part of a model that would just fit off the card, which
     # makes it several times slower. Ask for all of it, and let Ollama decide if that fails.
-    tries = [{**options, "num_gpu": int(layers)}] if layers.lstrip("-").isdigit() else []
+    # Not for a model bigger than the card: each failed try throws out the loaded model, and
+    # a big one takes a minute or more to load again.
+    tries = [{**options, "num_gpu": int(layers)}] if layers.lstrip("-").isdigit() and fits_card(model) else []
     tries.append(options)
     messages = [{k: v for k, v in m.items() if k in ("role", "content", "images", "tool_calls", "tool_name")} for m in messages]
     for i, opts in enumerate(tries):

@@ -504,7 +504,7 @@ def answer_it(answer: Answer, message, messages: list[dict], summary: str = "", 
                     answer.text(content)
             if piece.get("done"):
                 cut = count(piece)
-        if think and cut and not content.strip() and not calls:
+        if think and (cut or thought.strip()) and not content.strip() and not calls:      # or it stopped after thinking
             content = out_of_room(messages, thought)
         if offer and not calls:
             calls = llm.calls_in_text(content, names)

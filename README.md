@@ -24,6 +24,7 @@ so a change needs no restart.
 | `CHAT_MODEL` | the model a new chat starts with, until you pick another | `qwen2.5:7b-instruct` |
 | `CHAT_VISION_MODEL` | looks at photos for a model that can't | the biggest one under 5.5 GB that can see |
 | `CHAT_NUM_GPU` | layers to put on the graphics card; empty lets Ollama decide | `99`, all of them |
+| `CHAT_CARD_GB` | the graphics card's memory | `6` |
 | `OLLAMA_NUM_CTX` | how much a model can keep in mind, in tokens (environment only) | `12288` |
 | `TAVILY_API_KEY` | web search by [Tavily](https://tavily.com) | |
 | `OLLAMA_API_KEY` | web search by [Ollama](https://docs.ollama.com/capabilities/web-search) | |
@@ -31,7 +32,8 @@ so a change needs no restart.
 **`CHAT_NUM_GPU`.** Ollama leaves part of a model off the card when it would only just
 fit, and that is slow: a 7B model on a 6 GB card wrote 7 tokens a second that way and 55
 with all of it on the card. If the card really hasn't the room, the answer is asked for
-again with Ollama deciding.
+again with Ollama deciding. A model bigger than `CHAT_CARD_GB` is left to Ollama from the
+start, because every failed try makes it load again.
 
 ## Models
 
@@ -49,8 +51,8 @@ Models that can think first get a menu for how hard to try:
 
 Ollama only knows thinking on and off for most models, so the levels are how many tokens it
 may think for (`THINKING` in `llm.py`). Deep also gets a longer context, which makes the
-model load again when you switch to it or back. A model that thinks until its room runs out
-is asked to answer from what it had.
+model load again when you switch to it or back. A model that thinks until its room runs out,
+or stops without an answer, is asked to answer from what it had.
 
 On 20 hard questions (logic, sums, counting, code) with a 4B model, one Deep attempt got 18
 right. So did the answer most of four shorter attempts agreed on, in twice the time. Having

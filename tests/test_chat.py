@@ -21,6 +21,7 @@ from nexus_chat.db import connect
 class FakeOllama(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     script, asked, slow, refuse_gpu = [], [], 0.0, False
+    size = 3 * 10 ** 9
     names = ("small:4b", "plain:1b", "embed:1b")
 
     def log_message(self, *a):
@@ -34,7 +35,7 @@ class FakeOllama(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        self._json({"models": [{"name": n, "details": {"parameter_size": "4B"}, "size": 3 * 10 ** 9} for n in type(self).names]})
+        self._json({"models": [{"name": n, "details": {"parameter_size": "4B"}, "size": type(self).size} for n in type(self).names]})
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -51,7 +52,7 @@ class FakeOllama(BaseHTTPRequestHandler):
         try:
             if isinstance(reply, dict) and "thought" in reply:        # it thought until the room ran out
                 self._line({"message": {"content": "", "thinking": reply["thought"]}})
-                self._line({"message": {"content": ""}, "done": True, "done_reason": "length", "eval_count": 10, "eval_duration": 10 ** 8})
+                self._line({"message": {"content": ""}, "done": True, "done_reason": reply.get("why", "length"), "eval_count": 10, "eval_duration": 10 ** 8})
                 return self.wfile.write(b"0\r\n\r\n")
             if isinstance(reply, dict):
                 self._line({"message": {"content": "", "tool_calls": [{"function": reply}]}})
@@ -167,6 +168,11 @@ class Chatting(Case):
                 self.assertEqual(first["options"]["num_ctx"], second["options"]["num_ctx"])      # or the model would load again
                 self.assertIn("six sevens are 42", second["messages"][-1]["content"])
 
+    def test_stopping_after_thinking_still_gets_an_answer(self):
+        FakeOllama.script = [{"thought": "six sevens are 42", "why": "stop"}, "It is 42", "Sums"]
+        _, m = self.ask("What is 6 x 7?", think=1)
+        self.assertEqual((m["status"], m["text"]), ("done", "It is 42"))
+
     def test_only_real_levels_and_only_for_models_that_think(self):
         for bad in (3, -1, "2", [], None, {}):
             self.ask("Hi", think=bad)
@@ -178,6 +184,14 @@ class Chatting(Case):
     def test_a_model_that_does_not_fit_the_card_is_left_to_ollama(self):
         FakeOllama.refuse_gpu, FakeOllama.script = True, ["Fine"]
         self.assertEqual(self.ask("Hi")[1]["text"], "Fine")
+
+    def test_a_model_bigger_than_the_card_is_never_tried_whole(self):
+        for size, whole in ((3 * 10 ** 9, True), (16 * 10 ** 9, False)):
+            with self.subTest(size), mock.patch.object(FakeOllama, "size", size), mock.patch.object(llm, "_models", (0.0, "", [])):
+                FakeOllama.asked.clear()
+                FakeOllama.script = ["Fine", "A title"]
+                self.assertEqual(self.ask("Hi")[1]["text"], "Fine")
+                self.assertEqual({"num_gpu" in a["options"] for a in FakeOllama.asked}, {whole})
 
     def test_no_model_server(self):
         self.server.shutdown()
