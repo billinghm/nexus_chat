@@ -31,6 +31,7 @@
         <button type="button" class="ch-new" id="new"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>New chat</button>
         <input class="ch-find" id="find" type="search" placeholder="Search chats" aria-label="Search chats" autocomplete="off">
         <nav class="ch-list" id="list"></nav>
+        <button type="button" class="ch-mem" id="memory"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h10v16l-5-3.5L7 20Z"/></svg>Memory</button>
     </aside>
     <div class="ch-shade" id="shade"></div>
     <main class="ch-main" id="main">
@@ -38,8 +39,11 @@
         <form class="ch-ask" id="ask">
             <div class="ch-problem" id="problem" role="alert" hidden></div>
             <div class="ch-box">
+                <div class="ch-files" id="files" hidden></div>
                 <textarea id="text" rows="1" placeholder="Message" aria-label="Message" maxlength="24000"></textarea>
                 <div class="ch-tools">
+                    <input type="file" id="pick" multiple hidden>
+                    <button type="button" class="ch-icon ch-attach" id="attach" title="Attach photos or files" aria-label="Attach photos or files"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m20 11.5-8 8a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.3 8.3a1.6 1.6 0 0 1-2.4-2.3l7.5-7.4"/></svg></button>
                     <div class="ch-pick" id="web">
                         <button type="button" class="ch-chip" aria-haspopup="menu" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c5 5 5 12 0 17M12 3.5c-5 5-5 12 0 17"/></svg><span></span></button>
                         <div class="ch-pop" role="menu" hidden></div>
@@ -53,15 +57,19 @@
                         <button type="button" class="ch-chip" aria-haspopup="menu" aria-expanded="false"><span></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg></button>
                         <div class="ch-pop" role="menu" hidden></div>
                     </div>
-                    <button type="submit" class="ch-send" id="send" aria-label="Send" title="Send">
-                        <svg class="ch-send__go" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
-                        <svg class="ch-send__stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>
-                    </button>
+                    <button type="button" class="ch-stop" id="stop" aria-label="Stop" title="Stop" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/></svg><span></span></button>
+                    <button type="submit" class="ch-send" id="send" aria-label="Send" title="Send"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
                 </div>
             </div>
         </form>
     </main>
 </div>
+<dialog class="ch-dialog" id="keep" aria-labelledby="keep-name">
+    <div class="ch-dialog__top"><h2 id="keep-name">Memory</h2><button type="button" class="ch-icon" id="keep-shut" aria-label="Close" title="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+    <div class="ch-problem" id="keep-problem" role="alert" hidden></div>
+    <div class="ch-keep" id="keep-list"></div>
+    <form class="ch-add" id="keep-add"><input id="keep-text" placeholder="Tell every chat something" aria-label="Tell every chat something" autocomplete="off"><button type="submit">Add</button></form>
+</dialog>
 <script src="{{ url_for('chat.static', filename='chat.js') }}"></script>
 </body>
 </html>

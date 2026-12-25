@@ -12,6 +12,9 @@ from .ollama_queue import NUM_CTX
 
 ANSWER = 2400                   # the most tokens in one reply; kept free in the context
 THINKING = {0: 0, 1: 2600, 2: 12600}    # and this many more to think first: Fast, Think, Deep
+WIDE = 10000                    # and this much more context for long documents, with a model small enough
+SMALL = 3.6e9                   # bytes: that small
+EYES_MAX = 5.5e9                # bytes: of the models that can see, one no bigger than this looks for the others
 LOAD_TIMEOUT = 180              # a model read off a disk for the first time takes a while
 
 
@@ -23,7 +26,7 @@ _models: tuple[float, str, list] = (0.0, "", [])
 
 
 def models() -> list[dict]:
-    """[{name, size, tools, thinks}] of the models that can chat. Asked again every minute."""
+    """[{name, size, tools, thinks, sees, bytes}] of the models that can chat. Asked again every minute."""
     global _models
     url = settings.ollama_url()
     if _models[1] == url and time.monotonic() - _models[0] < 60:
@@ -36,7 +39,8 @@ def models() -> list[dict]:
             show = requests.post(f"{url}/api/show", json={"model": m["name"]}, timeout=5)
             can = show.json().get("capabilities") or [] if show.ok else []
             if not can or "completion" in can:
-                found.append({"name": m["name"], "size": (m.get("details") or {}).get("parameter_size") or "", "tools": "tools" in can, "thinks": "thinking" in can})
+                found.append({"name": m["name"], "size": (m.get("details") or {}).get("parameter_size") or "", "tools": "tools" in can, "thinks": "thinking" in can,
+                              "sees": "vision" in can, "bytes": m.get("size") or 0})
     except (requests.RequestException, ValueError, KeyError):
         raise ModelError("The model server isn't answering") from None
     _models = (time.monotonic(), url, sorted(found, key=lambda m: m["name"]))
@@ -46,6 +50,16 @@ def models() -> list[dict]:
 def no_thinking(model: str) -> bool | None:
     """For chat(think=...), when an answer should come straight away."""
     return False if any(m["name"] == model and m["thinks"] for m in models()) else None
+
+
+def eyes() -> str | None:
+    """The model that looks at photos for one that can't see."""
+    can = sorted((m for m in models() if m["sees"]), key=lambda m: m["bytes"])
+    want = settings.get("CHAT_VISION_MODEL")
+    if any(m["name"] == want for m in can):
+        return want
+    fits = [m for m in can if m["bytes"] <= EYES_MAX]
+    return (fits[-1] if fits else can[0])["name"] if can else None
 
 
 def default_model(found: list[dict]) -> str:
@@ -61,7 +75,7 @@ def tokens(text: str) -> int:
 
 
 def _size(m: dict) -> int:
-    return tokens(m.get("content") or "") + (tokens(json.dumps(m["tool_calls"])) if m.get("tool_calls") else 0)
+    return tokens(m.get("content") or "") + m.get("px", 0) // 1000 + (tokens(json.dumps(m["tool_calls"])) if m.get("tool_calls") else 0)
 
 
 def context(think: int | None) -> int:
@@ -70,11 +84,11 @@ def context(think: int | None) -> int:
     return NUM_CTX + max(0, THINKING[think or 0] - THINKING[1])
 
 
-def fit(messages: list[dict], think: int = 0, more: list[dict] = ()) -> list[dict]:
+def fit(messages: list[dict], think: int = 0, more: list[dict] = (), ctx: int = 0) -> list[dict]:
     """The messages, cut to what the model can hold: the oldest go first, but never the
     instructions or what's happened since your last message; then web text is shortened.
-    more: added after your last message, by the chat itself."""
-    room = context(think) - ANSWER - THINKING[think] - 500
+    more: added after your last message, by the chat itself. ctx: as in chat()."""
+    room = (ctx or context(think)) - ANSWER - THINKING[think] - 500
     last = max((i for i, m in enumerate(messages) if m["role"] == "user"), default=0)
     messages = [dict(m) for m in (*messages, *more)]
     while sum(map(_size, messages)) > room and last > 1:
@@ -103,6 +117,7 @@ def chat(model: str, messages: list[dict], tools=None, think: int | None = None,
     # makes it several times slower. Ask for all of it, and let Ollama decide if that fails.
     tries = [{**options, "num_gpu": int(layers)}] if layers.lstrip("-").isdigit() else []
     tries.append(options)
+    messages = [{k: v for k, v in m.items() if k in ("role", "content", "images", "tool_calls", "tool_name")} for m in messages]
     for i, opts in enumerate(tries):
         body = {"model": model, "messages": messages, "stream": True, "options": opts}
         if tools:

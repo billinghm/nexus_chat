@@ -3,7 +3,8 @@
 A private chat with the language models on your own machine, through
 [Ollama](https://ollama.com). Chats are saved, answers appear as they are written,
 you can switch model at any point in a chat, and models that can use tools can search
-the web and read pages.
+the web and read pages. You can attach photos and files, keep a memory for every chat, and
+change a message you sent.
 
 Runs inside a portal at `/chat`, or on its own:
 
@@ -21,6 +22,7 @@ so a change needs no restart.
 |---|---|---|
 | `OLLAMA_URL` | where Ollama is | `http://127.0.0.1:11434` |
 | `CHAT_MODEL` | the model a new chat starts with, until you pick another | `qwen2.5:7b-instruct` |
+| `CHAT_VISION_MODEL` | looks at photos for a model that can't | the biggest one under 5.5 GB that can see |
 | `CHAT_NUM_GPU` | layers to put on the graphics card; empty lets Ollama decide | `99`, all of them |
 | `OLLAMA_NUM_CTX` | how much a model can keep in mind, in tokens (environment only) | `12288` |
 | `TAVILY_API_KEY` | web search by [Tavily](https://tavily.com) | |
@@ -54,6 +56,36 @@ On 20 hard questions (logic, sums, counting, code) with a 4B model, one Deep att
 right. So did the answer most of four shorter attempts agreed on, in twice the time. Having
 the model check its own answer did no better than Think.
 
+## Photos and files
+
+The paperclip, a drop onto the page, or a paste; up to six with a message.
+
+**Photos.** A model that can see is given the photo itself (the latest three of a chat). For
+one that can't, another model looks first, with your question in mind, and writes down what's
+there; the model you picked answers from that, and can have it look again later in the chat.
+That needs one that can see: `ollama pull qwen3-vl:4b`. A photo is made smaller before it's
+sent (2 megapixels), which also drops where it was taken.
+
+**Files.** PDFs, Word documents (`.docx`) and anything that is plain text, up to 25 MB. Only
+the text is kept, and clicking the file shows it. All of it goes to the model if there's
+room: some 5 pages, or 25 with a model under 3.6 GB, which gets a longer context for it. Of a longer
+one it gets the parts that share the most words with your question, and can ask for any
+other page. So a question about something in it works well, and "summarise all of this" less so.
+
+**Text recognition.** With Tesseract installed (`sudo apt install tesseract-ocr`), scanned PDFs
+can be read (the first 10 pages), and the words in a photo go along with it.
+
+## Memory
+
+**Memory**, below the list of chats, is what every chat is told: how to answer, or things
+about you. Ask a model that can use tools to remember something and it adds it itself. It can only do
+that in answer to a message of yours that says so, so no page or file can.
+
+## Changing a message
+
+The pencil under a message of yours. The chat goes on from the new one, and the old one is
+kept with everything that came after it: the arrows go between them. Files stay attached.
+
 ## Web search
 
 | Setting | |
@@ -73,7 +105,8 @@ Google isn't used: it doesn't allow programs to search, and sends them an empty 
 sources that match nothing it was given are taken out, because small models invent them.
 
 **What leaves the machine:** the search words the model chooses, and requests for the
-pages it reads. The chat itself doesn't.
+pages it reads. The chat itself doesn't, and neither do photos and files. The model is told to keep
+what's private out of its searches, but it does choose the words: turn the web off to be sure.
 
 **What a web page can't do.** Its text goes to the model, so it may try to give the model
 orders. It can't get far: the model can open only addresses that you wrote or that a
@@ -88,6 +121,8 @@ of its own and no pictures (`render.py`), on a page that may load nothing from o
 | `routes.py` | the page and its API |
 | `worker.py` | one answer, as its own process: it goes on when the page closes or the server restarts, and Stop ends it |
 | `llm.py` | Ollama: the list of models, the chat, cutting a long chat to fit |
+| `reading.py` | what's in an attached file, read in a process of its own |
+| `documents.py` | which parts of a long file the model gets |
 | `web.py` | search, and the text of a page |
 | `render.py` | Markdown to safe HTML |
 | `db.py` | SQLite: `instance/chat.db` |

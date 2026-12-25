@@ -3,7 +3,7 @@
     var $ = function (id) { return document.getElementById(id); };
     var home = document.body.dataset.home;
     var thread = $("thread"), scroll = $("scroll"), text = $("text"), main = $("main"), list = $("list");
-    var state = { chat: null, chats: [], running: null, source: null, models: [], model: "", web: "auto", think: 0, search: "", load: 0 };
+    var state = { chat: null, chats: [], running: null, source: null, models: [], model: "", web: "auto", think: 0, search: "", load: 0, files: [] };
     var WEB = {
         auto: ["auto", "Auto", "The model decides"],
         always: ["always", "Always", "Search before answering"],
@@ -16,6 +16,12 @@
         ["Deep", "Thinks for much longer, for hard questions: slowest"]
     ];
     var ICONS = {
+        look: "M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12ZM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z",
+        keep: "M7 4h10v16l-5-3.5L7 20Z",
+        file: "M6 3.5h8l4 4v13H6ZM14 3.5v4h4",
+        shut: "M6 6l12 12M18 6 6 18",
+        before: "m14.5 6-6 6 6 6",
+        after: "m9.5 6 6 6-6 6",
         search: "M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13ZM20 20l-4.8-4.8",
         read: "M6 3.5h8l4 4v13H6ZM9 12h6M9 16h6",
         copy: "M9 9h10v11H9ZM5 15V4h10",
@@ -43,9 +49,9 @@
         return b;
     }
     async function api(path, body) {
-        var r;
+        var r, raw = body instanceof Blob;
         try {
-            r = await fetch(home + "api/" + path, body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+            r = await fetch(home + "api/" + path, body === undefined ? {} : raw ? { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: body } : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
         } catch (e) { throw new Error("Can't reach the server"); }
         var data = await r.json().catch(function () { return {}; });
         if (r.status === 401 || r.status === 403) throw new Error("You're logged out. Reload the page");
@@ -199,12 +205,13 @@
     function drawer(open) { document.body.classList.toggle("is-open", open); }
 
     // --- the messages ---
+    scroll.addEventListener("scroll", function () { state.stick = atEnd(); });     // photos arrive after the words
     function atEnd() { return scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 90; }
     function toEnd() { scroll.scrollTop = scroll.scrollHeight; }
     function title(words) { $("title").textContent = words || ""; document.title = words ? words + " · Nexus Chat" : "Nexus Chat"; }
 
     function draw(m, box) {
-        if (m.role === "user") return el("div", "ch-me", m.text);
+        if (m.role === "user") return mine(m);
         box = box || el("div", "ch-it");
         var running = m.status === "queued" || m.status === "working", out = [];
         if (m.steps.length) {
@@ -214,6 +221,7 @@
                 line.append(icon(s.kind), el("b", "", s.text));
                 if (s.site) line.append(el("em", "", s.site));
                 if (s.error) line.append(el("em", "", s.error));
+                else if (s.kind === "look" && s.by) line.append(el("em", "", short(s.by)));
                 else if (s.count != null) line.append(el("em", "", s.count + (s.count === 1 ? " result" : " results") + (s.by ? " · " + s.by : "")));
                 steps.append(line);
             });
@@ -256,6 +264,66 @@
         box.replaceChildren.apply(box, out);
         return box;
     }
+    // What you wrote, with what came with it. Changing it keeps the old one: the arrows go between them.
+    function mine(m) {
+        var box = el("div", "ch-me"), files = m.files || [], versions = m.versions || [];
+        if (files.length) {
+            var got = el("div", "ch-got");
+            files.forEach(function (f) { got.append(attachment(f)); });
+            box.append(got);
+        }
+        if (m.text) box.append(el("div", "ch-said", m.text));
+        var foot = el("div", "ch-foot"), at = versions.indexOf(m.id);
+        if (versions.length > 1) {
+            var back = button("before", "Earlier version", function () { pick(versions[at - 1]); }), on = button("after", "Later version", function () { pick(versions[at + 1]); });
+            back.disabled = at === 0; on.disabled = at === versions.length - 1;
+            foot.append(back, el("span", "", at + 1 + "/" + versions.length), on);
+        }
+        foot.append(button("edit", "Edit", function () { change(m, box); }));
+        box.append(foot);
+        return box;
+    }
+    function attachment(f) {
+        var a = el("a", f.kind === "photo" ? "ch-photo" : "ch-paper");
+        a.href = home + "api/files/" + f.id; a.target = "_blank"; a.rel = "noopener"; a.title = f.name;
+        if (f.kind === "photo") { var i = el("img"); i.src = a.href; i.alt = f.name; i.loading = "lazy"; i.onload = function () { if (state.stick) toEnd(); }; a.append(i); }
+        else {
+            var s = el("span", "", f.name);
+            if (f.pages) s.append(el("small", "", f.pages + (f.pages === 1 ? " page" : " pages")));
+            a.append(icon("file"), s);
+        }
+        return a;
+    }
+    function change(m, box) {
+        if (state.running) return;
+        var area = el("textarea"), foot = el("div", "ch-change"), no = el("button", "", "Cancel"), yes = el("button", "is-go", "Send");
+        no.type = yes.type = "button";
+        area.value = m.text; area.maxLength = text.maxLength; area.setAttribute("aria-label", "Edit your message");
+        function fit() { area.style.height = "auto"; area.style.height = area.scrollHeight + 2 + "px"; }
+        function end() { box.replaceWith(mine(m)); }
+        async function go() {
+            if (!area.value.trim() && !(m.files || []).length || state.running) return;
+            yes.disabled = true; problem("");
+            try { await api("messages/" + m.id + "/edit", { text: area.value, model: state.model, web: state.web, think: state.think }); } catch (e) { yes.disabled = false; return problem(e.message); }
+            open(state.chat);
+        }
+        area.addEventListener("input", fit);
+        area.addEventListener("keydown", function (e) {
+            if (e.key === "Escape") { e.stopPropagation(); end(); }
+            if (e.key === "Enter" && !e.shiftKey && !e.isComposing && matchMedia("(hover: hover)").matches) { e.preventDefault(); go(); }
+        });
+        no.addEventListener("click", end); yes.addEventListener("click", go);
+        box.classList.add("is-changing"); foot.append(no, yes);
+        box.querySelectorAll(".ch-said, .ch-foot").forEach(function (x) { x.remove(); });
+        box.append(area, foot); fit(); area.focus(); area.setSelectionRange(area.value.length, area.value.length);
+    }
+    async function pick(id) {
+        if (state.running) return;
+        var top = scroll.scrollTop;
+        try { await api("messages/" + id + "/pick", {}); } catch (e) { return problem(e.message); }
+        await open(state.chat); scroll.scrollTop = top;
+    }
+
     // Where the model stops seeing the messages themselves, and has this summary instead.
     function summarised(d) {
         var before = -1;
@@ -275,14 +343,107 @@
     function busy(id) {
         state.running = id;
         $("ask").classList.toggle("is-busy", !!id);
-        $("send").title = id ? "Stop" : "Send"; $("send").setAttribute("aria-label", $("send").title);
+        if (!id || id < 0) state.since = Date.now();
+        calm(); $("stop").hidden = !(id > 0);
+        main.classList.toggle("is-busy", !!id);
         ready();
     }
-    function ready() { $("send").disabled = !state.running && !text.value.trim(); }
+    function ready() {
+        var sent = state.files.filter(function (f) { return f.id; });
+        $("send").disabled = !!state.running || (state.files.length > sent.length || !text.value.trim() && !sent.length);
+    }
+
+    // --- photos and files ---
+    // A photo goes out as a JPEG no bigger than the model needs, turned upright and without where it was taken.
+    async function smaller(file) {
+        if (!/^image\//.test(file.type) && !/\.(heic|heif)$/i.test(file.name)) return file;
+        try {
+            var im = await createImageBitmap(file), c = document.createElement("canvas");
+            var by = Math.min(1, Math.sqrt(2e6 / (im.width * im.height)), 2600 / Math.max(im.width, im.height));
+            c.width = Math.max(1, Math.round(im.width * by)); c.height = Math.max(1, Math.round(im.height * by));
+            var g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.imageSmoothingQuality = "high";
+            g.drawImage(im, 0, 0, c.width, c.height);
+            return await new Promise(function (ok) { c.toBlob(function (b) { ok(b || file); }, "image/jpeg", 0.88); });
+        } catch (e) { return file; }                                            // the server may know better
+    }
+    async function attach(files) {
+        problem("");
+        var room = 6 - state.files.length;
+        if (files.length > room) problem("Up to 6 files at a time");
+        await Promise.all(files.slice(0, Math.max(0, room)).map(async function (file) {
+            var f = { name: file.name || "Photo", id: null, kind: /^image\//.test(file.type) ? "photo" : "file" };
+            state.files.push(f); drawFiles();
+            try {
+                if (file.size > 25 * 1024 * 1024 && f.kind === "file") throw new Error("That's too big: the most is 25 MB");
+                var data = await smaller(file), key = "";
+                crypto.getRandomValues(new Uint8Array(8)).forEach(function (n) { key += (n + 256).toString(16).slice(1); });
+                for (var at = 0; at === 0 || at < data.size; at += 600000) {
+                    if (state.files.indexOf(f) < 0) return;
+                    if (!data.size) throw new Error("That file is empty");
+                    await api("files/piece?id=" + key + "&at=" + at, data.slice(at, at + 600000));
+                }
+                var got = await api("files/done", { id: key, name: f.name });
+                Object.assign(f, got);
+                if (state.files.indexOf(f) < 0) api("files/" + f.id + "/delete", {}).catch(function () {});
+            } catch (e) {
+                if (state.files.indexOf(f) >= 0) { state.files.splice(state.files.indexOf(f), 1); problem(f.name + ": " + e.message); }
+            }
+            drawFiles();
+        }));
+    }
+    function drawFiles() {
+        $("files").hidden = !state.files.length;
+        $("files").replaceChildren.apply($("files"), state.files.map(function (f) {
+            var box = el("div", "ch-draft" + (f.id ? "" : " is-busy"));
+            box.append(f.id ? attachment(f) : el("span", f.kind === "photo" ? "ch-photo" : "ch-paper", f.kind === "photo" ? "" : f.name));
+            box.append(button("shut", "Remove " + f.name, function () {
+                state.files.splice(state.files.indexOf(f), 1); drawFiles();
+                if (f.id) api("files/" + f.id + "/delete", {}).catch(function () {});
+            }));
+            return box;
+        }));
+        ready();
+    }
+    $("attach").addEventListener("click", function () { $("pick").click(); });
+    $("pick").addEventListener("change", function () { var files = Array.from($("pick").files); $("pick").value = ""; attach(files); text.focus(); });
+    text.addEventListener("paste", function (e) {
+        var files = Array.from(e.clipboardData.files);
+        if (files.length && !e.clipboardData.getData("text/plain")) { e.preventDefault(); attach(files); }
+    });
+    function dragged(e) { return e.dataTransfer && Array.from(e.dataTransfer.types).indexOf("Files") >= 0; }
+    main.addEventListener("dragover", function (e) { if (dragged(e)) { e.preventDefault(); main.classList.add("is-drop"); } });
+    main.addEventListener("dragleave", function (e) { if (!main.contains(e.relatedTarget)) main.classList.remove("is-drop"); });
+    main.addEventListener("drop", function (e) { if (dragged(e)) { e.preventDefault(); main.classList.remove("is-drop"); attach(Array.from(e.dataTransfer.files)); } });
+
+    // --- memory ---
+    function drawMemory(d) {
+        $("keep-text").maxLength = d.longest;
+        $("keep-list").replaceChildren.apply($("keep-list"), d.items.map(function (m) {
+            var row = el("div"), input = el("input");
+            input.value = m.text; input.maxLength = d.longest; input.setAttribute("aria-label", "Memory");
+            input.addEventListener("change", function () { keep("/" + m.id, input.value); });
+            row.append(input, button("bin", "Take out", function () { keep("/" + m.id, ""); }));
+            return row;
+        }));
+    }
+    async function keep(path, words) {
+        $("keep-problem").hidden = true;
+        try { drawMemory(await api("memory" + path, words === undefined ? undefined : { text: words })); return true; } catch (e) {
+            $("keep-problem").textContent = e.message; $("keep-problem").hidden = false;
+        }
+    }
+    $("memory").addEventListener("click", function () { drawer(false); $("keep").showModal(); keep(""); });
+    $("keep-shut").addEventListener("click", function () { $("keep").close(); });
+    $("keep").addEventListener("click", function (e) { if (e.target === $("keep")) $("keep").close(); });
+    $("keep-add").addEventListener("submit", async function (e) {
+        e.preventDefault();
+        if ($("keep-text").value.trim() && await keep("", $("keep-text").value)) { $("keep-text").value = ""; $("keep-list").scrollTop = 1e6; }
+    });
 
     function follow(m, box) {
         leave();
         busy(m.id);
+        if (m.created) state.since = m.created * 1000;
         var src = state.source = new EventSource(home + "api/messages/" + m.id + "/stream");
         src.onmessage = function (e) {
             var now = JSON.parse(e.data), stick = atEnd();
@@ -334,12 +495,12 @@
         if (matchMedia("(hover: hover)").matches) text.focus();
     }
     async function send() {
-        var words = text.value.trim();
-        if (!words || state.running) return;
-        problem(""); text.value = ""; grow(); busy(-1);
+        var words = text.value.trim(), files = state.files;
+        if (state.running || $("send").disabled) return;
+        problem(""); text.value = ""; state.files = []; drawFiles(); grow(); busy(-1);
         try {
-            var d = await api("send", { chat_id: state.chat, text: words, model: state.model, web: state.web, think: state.think });
-        } catch (e) { text.value = words; grow(); busy(null); return problem(e.message); }
+            var d = await api("send", { chat_id: state.chat, text: words, files: files.map(function (f) { return f.id; }), model: state.model, web: state.web, think: state.think });
+        } catch (e) { text.value = words; state.files = files; drawFiles(); grow(); busy(null); return problem(e.message); }
         if (state.chat === null) {
             thread.replaceChildren(); main.classList.remove("is-new");
             state.chat = d.chat_id; history.pushState({}, "", home + "c/" + d.chat_id); title(d.title);
@@ -363,8 +524,21 @@
     });
     $("ask").addEventListener("submit", function (e) {
         e.preventDefault();
-        if (state.running > 0) api("messages/" + state.running + "/stop", {}).catch(function (x) { problem(x.message); });
-        else send();
+        send();
+    });
+    // Stop is a button of its own, not what Send turns into: a tap meant to send something
+    // mustn't end an answer. One that has taken a minute or more is stopped by a second tap.
+    var sure;
+    function calm() { clearTimeout(sure); sure = 0; $("stop").querySelector("span").textContent = ""; }
+    $("stop").addEventListener("click", function () {
+        if (!(state.running > 0)) return;
+        if (!sure && Date.now() - state.since > 60000) {
+            $("stop").querySelector("span").textContent = "Stop it?";
+            sure = setTimeout(calm, 4000);
+            return;
+        }
+        calm();
+        api("messages/" + state.running + "/stop", {}).catch(function (x) { problem(x.message); });
     });
     $("new").addEventListener("click", function () { fresh(true); });
     document.querySelector(".ch-brand").addEventListener("click", function (e) { if (plain(e)) { e.preventDefault(); fresh(true); } });

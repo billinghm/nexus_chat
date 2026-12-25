@@ -6,3 +6,5 @@ markdown-it-py
 Pygments
 filelock
 python-dotenv
+Pillow
+pymupdf

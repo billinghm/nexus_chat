@@ -21,6 +21,7 @@ from nexus_chat.db import connect
 class FakeOllama(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     script, asked, slow, refuse_gpu = [], [], 0.0, False
+    names = ("small:4b", "plain:1b", "embed:1b")
 
     def log_message(self, *a):
         pass
@@ -33,13 +34,13 @@ class FakeOllama(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        self._json({"models": [{"name": n, "details": {"parameter_size": "4B"}} for n in ("small:4b", "plain:1b", "embed:1b")]})
+        self._json({"models": [{"name": n, "details": {"parameter_size": "4B"}, "size": 3 * 10 ** 9} for n in type(self).names]})
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         cls = type(self)
         if self.path == "/api/show":
-            return self._json({"capabilities": {"small:4b": ["completion", "tools", "thinking"], "plain:1b": ["completion"]}.get(body["model"], ["embedding"])})
+            return self._json({"capabilities": {"small:4b": ["completion", "tools", "thinking"], "plain:1b": ["completion"], "eyes:4b": ["completion", "vision", "tools"]}.get(body["model"], ["embedding"])})
         cls.asked.append(body)
         if cls.refuse_gpu and "num_gpu" in body["options"]:
             return self._json({"error": "out of memory"}, 500)

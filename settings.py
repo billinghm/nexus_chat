@@ -3,6 +3,7 @@ answer, so adding a search key needs no restart).
 
     OLLAMA_URL        where the models are; default http://127.0.0.1:11434
     CHAT_MODEL        the model a new chat starts with
+    CHAT_VISION_MODEL the model that looks at photos for one that can't see
     CHAT_NUM_GPU      layers to put on the graphics card; default 99, all of them
     TAVILY_API_KEY    web search by Tavily
     OLLAMA_API_KEY    web search by Ollama's own service
